@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Rex Deus Radio"
+description = "A browser-based radio player for Rex Deus music hosted on the Internet Archive, with metadata-aware filtering, collection refresh, queue management, and full playback controls."
+version = "1.0.0"
+id = "artifacts/rex-deus-radio"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19644
+
+[services.development]
+run = "pnpm --filter @workspace/rex-deus-radio run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/rex-deus-radio", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/rex-deus-radio/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19644"
+BASE_PATH = "/"
