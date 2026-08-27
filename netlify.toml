@@ -1,0 +1,12 @@
+[build]
+  command = "pnpm --filter @workspace/rex-deus-radio run build"
+  publish = "artifacts/rex-deus-radio/dist/public"
+
+[build.environment]
+  NODE_VERSION = "22"
+  PNPM_VERSION = "11.19.0"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

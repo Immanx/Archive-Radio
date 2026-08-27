@@ -7,13 +7,13 @@ import NotFound from '@/pages/not-found';
 import { Route, Switch, useLocation, Router as WouterRouter } from 'wouter';
 import {
   ArrowDownAZ, AudioLines, ChevronDown, Disc3, Filter,
-  Info, ListMusic, LoaderCircle, Pause, Play,
+  ExternalLink, Heart, Info, ListMusic, LoaderCircle, Pause, Play,
   Radio, RefreshCw, Repeat, Search, Shuffle, SkipBack, SkipForward,
   SlidersHorizontal, Sparkles, Volume2, VolumeX, X,
 } from 'lucide-react';
 
 type RepeatMode = 'off' | 'one' | 'all';
-type Instrumental = 'yes' | 'no' | 'unknown';
+type ContentType = 'instrumental' | 'vocal' | 'podcast' | 'unknown';
 type Track = {
   id: string;
   title: string;
@@ -23,14 +23,19 @@ type Track = {
   date: string;
   identifier: string;
   format: string;
-  instrumental: Instrumental;
+  contentType: ContentType;
   url: string;
   duration?: number;
 };
-type Filters = { artist: string; subject: string; instrumental: Instrumental | 'all'; search: string; sort: 'curated' | 'title' | 'date' };
+type Filters = { artist: string; contentType: ContentType | 'all'; search: string; sort: 'curated' | 'title' | 'date' };
 
 const ARCHIVE = 'https://archive.org';
-const SEED_CATALOG: Track[] = [
+const SUPPORT_LINKS = [
+  { name: 'PayPal', detail: 'paypal.me/MounteBank', url: 'https://paypal.me/MounteBank' },
+  { name: 'Venmo', detail: '@JuniorImmanuel', url: 'https://account.venmo.com/u/JuniorImmanuel' },
+  { name: 'Cash App', detail: '$LJiD', url: 'https://cash.app/$LJiD' },
+] as const;
+const SEED_CATALOG = [
   { id: 'be-el', title: 'Be El', artist: 'Rex Deus', subjects: ['Music'], description: '', date: '', identifier: 'be-el', format: 'MP3', instrumental: 'unknown', url: `${ARCHIVE}/download/be-el/BLtagged.mp3` },
   { id: 'passion', title: 'Passion', artist: 'Rex Deus', subjects: ['Music'], description: '', date: '', identifier: 'passion_202504', format: 'MP3', instrumental: 'unknown', url: `${ARCHIVE}/download/passion_202504/passiontagged.mp3` },
   { id: 'save-me', title: 'Save Me', artist: 'Rex Deus', subjects: ['Music'], description: '', date: '', identifier: 'save-me_202504', format: 'MP3', instrumental: 'unknown', url: `${ARCHIVE}/download/save-me_202504/save%20me.mp3` },
@@ -60,7 +65,8 @@ const SEED_CATALOG: Track[] = [
 ];
 
 const STORAGE = 'rex-deus-radio-preferences';
-const defaultFilters: Filters = { artist: 'all', subject: 'all', instrumental: 'all', search: '', sort: 'curated' };
+const FAVORITES_STORAGE = 'rex-deus-radio-favorites';
+const defaultFilters: Filters = { artist: 'all', contentType: 'all', search: '', sort: 'curated' };
 const queryClient = new QueryClient();
 
 function readPrefs() {
@@ -72,12 +78,19 @@ function readPrefs() {
 function savePrefs(value: { repeat: RepeatMode; autoplay: boolean; filters: Filters }) {
   try { localStorage.setItem(STORAGE, JSON.stringify(value)); } catch { /* private browsing */ }
 }
+function readFavorites(): Set<string> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FAVORITES_STORAGE) || '[]');
+    return new Set(Array.isArray(saved) ? saved.filter((value): value is string => typeof value === 'string') : []);
+  } catch { return new Set(); }
+}
 function clean(value: unknown): string {
   if (Array.isArray(value)) return value.filter(Boolean).join(', ');
   return String(value || '').trim();
 }
-function normalizeSubject(value: string): string[] {
-  return value.split(/[,;|]/).map((part) => part.trim()).filter(Boolean).map((part) => {
+function normalizeSubjects(value: unknown): string[] {
+  const values = Array.isArray(value) ? value : [value];
+  return values.flatMap((entry) => String(entry || '').split(/[,;|]/)).map((part) => part.trim()).filter(Boolean).map((part) => {
     const lower = part.toLowerCase();
     if (lower.includes('freestyle')) return 'Freestyles';
     if (lower.includes('interview')) return 'Interview';
@@ -86,25 +99,47 @@ function normalizeSubject(value: string): string[] {
     return part.charAt(0).toUpperCase() + part.slice(1);
   });
 }
-function isAudioFile(file: any) {
-  const name = String(file?.name || '').toLowerCase();
-  const format = String(file?.format || '').toLowerCase();
-  return /\.(mp3|m4a|ogg|oga|wav|flac|aac|opus)$/i.test(name) || /audio|vorbis|flac|mpeg/.test(format);
+function selectMp3(files: any[]) {
+  const mp3Files = files.filter((file) => /\.mp3$/i.test(String(file?.name || '')));
+  return mp3Files.find((file) => String(file?.source || '').toLowerCase() === 'original')
+    || mp3Files.find((file) => /vbr mp3|mp3/i.test(String(file?.format || '')))
+    || mp3Files[0];
 }
 function normalizeArchiveItem(item: any): Track[] {
   const metadata = item?.metadata || item || {};
   const files = Array.isArray(item?.files) ? item.files : [];
-  const audioFiles = files.filter(isAudioFile);
-  const subjects = normalizeSubject(clean(metadata.subject || item.subject || 'Archive'));
-  const artist = clean(metadata.creator || metadata.artist || item.creator || 'Rex Deus') || 'Rex Deus';
+  const file = selectMp3(files);
+  if (!file) return [];
+  const subjects = normalizeSubjects(metadata.subject || item.subject || []);
+  if (!subjects.some((subject) => subject.toLowerCase() === 'rex deus radio')) return [];
+  const knownArtists = ['Rex Deus', 'LucidKintsugi', 'Immanx', 'Double Black', 'Blue Ultima'];
+  const explicitPrimary = subjects.find((subject) => /^artist\s*:/i.test(subject))?.replace(/^artist\s*:\s*/i, '');
+  const primaryArtist = explicitPrimary || knownArtists.find((name) => subjects.some((subject) => subject.toLowerCase() === name.toLowerCase())) || 'Unknown Artist';
+  const guests = subjects.filter((subject) => /^guest\s*:/i.test(subject)).map((subject) => subject.replace(/^guest\s*:\s*/i, '')).filter(Boolean);
+  const artist = [primaryArtist, ...guests].join(' & ');
   const identifier = clean(metadata.identifier || item.identifier);
-  return audioFiles.map((file: any, index: number) => {
-    const name = String(file.name);
-    const title = name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim() || clean(metadata.title) || 'Untitled transmission';
-    const instrumentalValue = clean(metadata.instrumental || item.instrumental).toLowerCase();
-    const instrumental: Instrumental = instrumentalValue === 'yes' || instrumentalValue === 'true' ? 'yes' : instrumentalValue === 'no' || instrumentalValue === 'false' ? 'no' : subjects.some((s) => s.toLowerCase().includes('instrumental')) ? 'yes' : 'unknown';
-    return { id: `${identifier}-${index}-${name}`, title, artist, subjects: subjects.length ? subjects : ['Archive'], description: clean(metadata.description || item.description), date: clean(metadata.date || metadata.year || item.date), identifier, format: clean(file.format || metadata.format || 'Audio'), instrumental, url: `${ARCHIVE}/download/${encodeURIComponent(identifier)}/${name.split('/').map(encodeURIComponent).join('/')}`, duration: Number(file.length) || undefined };
-  });
+  const name = String(file.name);
+  const lowerSubjects = subjects.map((subject) => subject.toLowerCase());
+  const contentType: ContentType = lowerSubjects.some((subject) => subject === 'podcast' || subject === 'type: podcast')
+    ? 'podcast'
+    : lowerSubjects.some((subject) => subject === 'vocal music' || subject === 'contains vocals' || subject === 'type: vocal music')
+      ? 'vocal'
+      : lowerSubjects.some((subject) => subject === 'instrumental' || subject === 'type: instrumental')
+        ? 'instrumental'
+        : 'unknown';
+  return [{
+    id: identifier,
+    title: clean(metadata.title) || name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled transmission',
+    artist,
+    subjects: subjects.length ? subjects : ['Archive'],
+    description: clean(metadata.description || item.description),
+    date: clean(metadata.date || metadata.year || item.date),
+    identifier,
+    format: 'MP3',
+    contentType,
+    url: `${ARCHIVE}/download/${encodeURIComponent(identifier)}/${name.split('/').map(encodeURIComponent).join('/')}`,
+    duration: Number(file.length) || undefined,
+  }];
 }
 function formatTime(seconds: number) {
   if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
@@ -144,7 +179,7 @@ function SelectField({ label, value, onChange, options, testId }: { label: strin
   );
 }
 
-function TrackCard({ track, active, playing, onPlay }: { track: Track; active: boolean; playing: boolean; onPlay: () => void }) {
+function TrackCard({ track, active, playing, favorite, onPlay, onToggleFavorite }: { track: Track; active: boolean; playing: boolean; favorite: boolean; onPlay: () => void; onToggleFavorite: () => void }) {
   return (
     <article className={`group relative flex min-h-[156px] flex-col justify-between border p-4 transition-all duration-300 ${active ? 'border-primary bg-primary/[0.08]' : 'border-border bg-card/50 hover:-translate-y-0.5 hover:border-primary/60 hover:bg-card'}`} data-testid={`card-track-${track.id}`}>
       <button type="button" onClick={onPlay} className="absolute inset-0 z-0 text-left" aria-label={`${playing ? 'Pause' : 'Play'} ${track.title}`} data-testid={`button-track-${track.id}`} />
@@ -160,9 +195,14 @@ function TrackCard({ track, active, playing, onPlay }: { track: Track; active: b
         <div className="flex flex-wrap gap-1">
           {track.subjects.slice(0, 2).map((subject) => <span key={subject} className="text-[10px] text-accent/80">#{subject.toLowerCase().replace(/\s/g, '-')}</span>)}
         </div>
-        <span className={`flex h-8 w-8 items-center justify-center border ${active ? 'border-primary text-primary' : 'border-border text-muted-foreground group-hover:border-primary group-hover:text-primary'}`}>
-          {active && playing ? <span className="signal-bars flex h-3 items-end gap-[2px]" aria-hidden="true">{[1, 2, 3, 4, 5].map((bar) => <span key={bar} className="block w-[2px] bg-primary" style={{ height: `${bar * 20}%` }} />)}</span> : <Play size={13} fill="currentColor" />}
-        </span>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={(event) => { event.stopPropagation(); onToggleFavorite(); }} className={`pointer-events-auto flex h-8 w-8 items-center justify-center border transition-colors ${favorite ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:border-primary hover:text-primary'}`} aria-label={`${favorite ? 'Remove' : 'Add'} ${track.title} ${favorite ? 'from' : 'to'} favorites`} aria-pressed={favorite} data-testid={`button-favorite-${track.id}`}>
+            <Heart size={14} fill={favorite ? 'currentColor' : 'none'} />
+          </button>
+          <span className={`flex h-8 w-8 items-center justify-center border ${active ? 'border-primary text-primary' : 'border-border text-muted-foreground group-hover:border-primary group-hover:text-primary'}`}>
+            {active && playing ? <span className="signal-bars flex h-3 items-end gap-[2px]" aria-hidden="true">{[1, 2, 3, 4, 5].map((bar) => <span key={bar} className="block w-[2px] bg-primary" style={{ height: `${bar * 20}%` }} />)}</span> : <Play size={13} fill="currentColor" />}
+          </span>
+        </div>
       </div>
     </article>
   );
@@ -170,38 +210,42 @@ function TrackCard({ track, active, playing, onPlay }: { track: Track; active: b
 
 function AppShell() {
   const preferences = useMemo(readPrefs, []);
-  const [catalog, setCatalog] = useState<Track[]>(SEED_CATALOG);
+  const [catalog, setCatalog] = useState<Track[]>([]);
   const [filters, setFilters] = useState<Filters>(preferences.filters);
   const [repeat, setRepeat] = useState<RepeatMode>(preferences.repeat);
   const [autoplay, setAutoplay] = useState(preferences.autoplay);
-  const [queue, setQueue] = useState<string[]>(SEED_CATALOG.map((track) => track.id));
+  const [queue, setQueue] = useState<string[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [syncMessage, setSyncMessage] = useState('Seed catalog ready');
+  const [syncMessage, setSyncMessage] = useState('Preparing the Archive sync…');
   const [syncError, setSyncError] = useState('');
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(0.82);
   const [audioError, setAudioError] = useState('');
   const [showQueue, setShowQueue] = useState(false);
+  const [favorites, setFavorites] = useState<Set<string>>(readFavorites);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
   const currentIdRef = useRef(currentId);
   currentIdRef.current = currentId;
   const filtered = useMemo(() => {
     const result = catalog.filter((track) => {
       const haystack = `${track.title} ${track.artist} ${track.subjects.join(' ')} ${track.description}`.toLowerCase();
-      return (filters.artist === 'all' || track.artist === filters.artist) && (filters.subject === 'all' || track.subjects.includes(filters.subject)) && (filters.instrumental === 'all' || track.instrumental === filters.instrumental) && (!filters.search || haystack.includes(filters.search.toLowerCase()));
+      return (!favoritesOnly || favorites.has(track.id)) && (filters.artist === 'all' || track.artist.split(' & ').includes(filters.artist)) && (filters.contentType === 'all' || track.contentType === filters.contentType) && (!filters.search || haystack.includes(filters.search.toLowerCase()));
     });
     return [...result].sort((a, b) => filters.sort === 'title' ? a.title.localeCompare(b.title) : filters.sort === 'date' ? b.date.localeCompare(a.date) : catalog.indexOf(a) - catalog.indexOf(b));
-  }, [catalog, filters]);
+  }, [catalog, favorites, favoritesOnly, filters]);
   const current = catalog.find((track) => track.id === currentId) || null;
   const queueTracks = queue.map((id) => catalog.find((track) => track.id === id)).filter(Boolean) as Track[];
   const currentQueueIndex = currentId ? queue.indexOf(currentId) : -1;
-  const artists = useMemo(() => Array.from(new Set(catalog.map((track) => track.artist))).sort(), [catalog]);
-  const subjects = useMemo(() => Array.from(new Set(catalog.flatMap((track) => track.subjects))).sort(), [catalog]);
+  const artists = useMemo(() => Array.from(new Set(catalog.flatMap((track) => track.artist.split(' & ')))).sort(), [catalog]);
 
   useEffect(() => { savePrefs({ repeat, autoplay, filters }); }, [repeat, autoplay, filters]);
+  useEffect(() => {
+    try { localStorage.setItem(FAVORITES_STORAGE, JSON.stringify(Array.from(favorites))); } catch { /* private browsing */ }
+  }, [favorites]);
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -255,27 +299,38 @@ function AppShell() {
   const syncArchive = async () => {
     setIsRefreshing(true); setSyncError(''); setSyncMessage('Listening for archive signals…');
     try {
-      const searchUrl = `${ARCHIVE}/advancedsearch.php?q=${encodeURIComponent('creator:"Rex Deus" OR title:"Rex Deus" OR collection:"immanuelrecords"')}&fl[]=identifier&rows=30&page=1&output=json`;
+      const searchUrl = `${ARCHIVE}/advancedsearch.php?q=${encodeURIComponent('subject:"Rex Deus Radio" AND mediatype:audio')}&fl[]=identifier&rows=200&page=1&output=json`;
       const searchResponse = await fetch(searchUrl);
       if (!searchResponse.ok) throw new Error('Search unavailable');
       const searchData = await searchResponse.json();
-      const identifiers = (searchData?.response?.docs || []).map((doc: any) => doc.identifier).filter(Boolean).slice(0, 18);
-      if (!identifiers.length) { setSyncMessage('No new signals found — keeping the seed catalog on air.'); return; }
+      const identifiers = (searchData?.response?.docs || []).map((doc: any) => doc.identifier).filter(Boolean);
+      if (!identifiers.length) { setCatalog([]); setQueue([]); setSyncMessage('No items labeled Rex Deus Radio were found.'); return; }
       const itemResults = await Promise.all(identifiers.map(async (identifier: string) => {
         const response = await fetch(`${ARCHIVE}/metadata/${encodeURIComponent(identifier)}`);
         return response.ok ? response.json() : null;
       }));
       const discovered = uniqueTracks(itemResults.flatMap(normalizeArchiveItem));
       if (!discovered.length) { setSyncMessage('Archive items found, but no playable audio files were exposed.'); return; }
-      setCatalog((previous) => uniqueTracks([...previous, ...discovered]));
-      setQueue((previous) => [...previous, ...discovered.map((track) => track.id).filter((id) => !previous.includes(id))]);
-      setSyncMessage(`${discovered.length} new ${discovered.length === 1 ? 'transmission' : 'transmissions'} added from the Archive.`);
+      const randomized = [...discovered];
+      for (let index = randomized.length - 1; index > 0; index -= 1) {
+        const swapIndex = Math.floor(Math.random() * (index + 1));
+        [randomized[index], randomized[swapIndex]] = [randomized[swapIndex], randomized[index]];
+      }
+      setCatalog(randomized);
+      setQueue(randomized.map((track) => track.id));
+      setSyncMessage(`${randomized.length} ${randomized.length === 1 ? 'transmission' : 'transmissions'} synchronized from the Archive.`);
     } catch {
-      setSyncError('Archive sync is quiet right now. The seed catalog is still available.');
+      setSyncError('Archive sync is quiet right now. Please try syncing again.');
       setSyncMessage('Sync unavailable');
     } finally { setIsRefreshing(false); }
   };
-  const resetFilters = () => setFilters(defaultFilters);
+  useEffect(() => { void syncArchive(); }, []);
+  const resetFilters = () => { setFilters(defaultFilters); setFavoritesOnly(false); };
+  const toggleFavorite = (identifier: string) => setFavorites((previous) => {
+    const next = new Set(previous);
+    if (next.has(identifier)) next.delete(identifier); else next.add(identifier);
+    return next;
+  });
   const shuffleAll = () => {
     const ids = filtered.map((track) => track.id);
     const shuffled = [...ids].sort(() => Math.random() - 0.5);
@@ -284,7 +339,7 @@ function AppShell() {
     if (first) playTrack(first);
   };
   const setFilter = (key: keyof Filters, value: string) => setFilters((previous) => ({ ...previous, [key]: value }));
-  const hasFilters = filters.artist !== 'all' || filters.subject !== 'all' || filters.instrumental !== 'all' || filters.search || filters.sort !== 'curated';
+  const hasFilters = favoritesOnly || filters.artist !== 'all' || filters.contentType !== 'all' || filters.search || filters.sort !== 'curated';
   const progress = duration ? (currentTime / duration) * 100 : 0;
 
   return (
@@ -334,7 +389,7 @@ function AppShell() {
                 <span className="font-mono-ui text-[9px] text-muted-foreground">{current ? `QUEUE ${Math.max(currentQueueIndex + 1, 1).toString().padStart(2, '0')} / ${queue.length.toString().padStart(2, '0')}` : 'NO TRACK SELECTED'}</span>
               </div>
               <div className="mt-12">
-                {current ? <><p className="font-mono-ui text-[10px] uppercase text-accent">{current.artist} / {current.date || 'undated'}</p><h2 className="mt-2 max-w-2xl font-display text-5xl leading-[.9] text-foreground sm:text-7xl" data-testid="text-now-playing-title">{current.title}</h2><div className="mt-5 flex flex-wrap gap-2">{current.subjects.slice(0, 4).map((subject) => <span key={subject} className="border border-border px-2 py-1 font-mono-ui text-[9px] uppercase text-muted-foreground">{subject}</span>)}{current.instrumental !== 'unknown' && <span className="border border-primary/40 px-2 py-1 font-mono-ui text-[9px] uppercase text-primary">{current.instrumental === 'yes' ? 'Instrumental' : 'Vocal'}</span>}</div></> : <><p className="font-mono-ui text-[10px] uppercase text-primary">Rex Deus Radio</p><h2 className="mt-2 max-w-xl font-display text-5xl leading-[.9] text-foreground sm:text-7xl">Choose a room<br /><span className="text-primary">to enter.</span></h2><p className="mt-5 max-w-sm text-sm text-muted-foreground">Select any transmission below. The booth will remember where you were.</p></>}
+                {current ? <><p className="font-mono-ui text-[10px] uppercase text-accent">{current.artist} / {current.date || 'undated'}</p><h2 className="mt-2 max-w-2xl font-display text-5xl leading-[.9] text-foreground sm:text-7xl" data-testid="text-now-playing-title">{current.title}</h2><div className="mt-5 flex flex-wrap gap-2">{current.subjects.slice(0, 4).map((subject) => <span key={subject} className="border border-border px-2 py-1 font-mono-ui text-[9px] uppercase text-muted-foreground">{subject}</span>)}{current.contentType !== 'unknown' && <span className="border border-primary/40 px-2 py-1 font-mono-ui text-[9px] uppercase text-primary">{current.contentType === 'vocal' ? 'Vocal Music' : current.contentType}</span>}</div></> : <><p className="font-mono-ui text-[10px] uppercase text-primary">Rex Deus Radio</p><h2 className="mt-2 max-w-xl font-display text-5xl leading-[.9] text-foreground sm:text-7xl">Choose a room<br /><span className="text-primary">to enter.</span></h2><p className="mt-5 max-w-sm text-sm text-muted-foreground">Select any transmission below. The booth will remember where you were.</p></>}
               </div>
             </div>
           </div>
@@ -351,14 +406,13 @@ function AppShell() {
         <div className="mb-5 flex flex-wrap items-end justify-between gap-4"><div><div className="mb-2 flex items-center gap-2"><Filter size={14} className="text-primary" /><span className="font-mono-ui text-[10px] uppercase text-primary">Tune the archive</span></div><h2 className="font-display text-4xl text-foreground">Find a transmission.</h2></div><div className="flex items-center gap-3"><span className="font-mono-ui text-[10px] text-muted-foreground" data-testid="text-result-count">{filtered.length} of {catalog.length} files</span>{hasFilters && <button type="button" onClick={resetFilters} className="flex items-center gap-1 font-mono-ui text-[9px] uppercase text-primary hover:text-accent" data-testid="button-reset-filters"><X size={12} /> Reset</button>}</div></div>
         <div className="border-y border-border py-5">
           <div className="grid gap-5 md:grid-cols-4">
-            <label className="group block md:col-span-1"><span className="font-mono-ui mb-1 block text-[9px] uppercase text-muted-foreground">Search words</span><span className="relative block"><Search size={14} className="absolute bottom-2 left-0 text-primary" /><input data-testid="input-search" type="search" value={filters.search} onChange={(event) => setFilter('search', event.target.value)} placeholder="Title, mood, room…" className="w-full border-b border-border bg-transparent py-2 pl-6 text-sm text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:outline-none" /></span></label>
+            <label className="group block md:col-span-2"><span className="font-mono-ui mb-1 block text-[9px] uppercase text-muted-foreground">Search words</span><span className="relative block"><Search size={14} className="absolute bottom-2 left-0 text-primary" /><input data-testid="input-search" type="search" value={filters.search} onChange={(event) => setFilter('search', event.target.value)} placeholder="Title, artist, description…" className="w-full border-b border-border bg-transparent py-2 pl-6 text-sm text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:outline-none" /></span></label>
             <SelectField label="Artist" value={filters.artist} onChange={(value) => setFilter('artist', value)} options={['all', ...artists]} testId="select-artist" />
-            <SelectField label="Subject" value={filters.subject} onChange={(value) => setFilter('subject', value)} options={['all', ...subjects]} testId="select-subject" />
-            <SelectField label="Instrumental" value={filters.instrumental} onChange={(value) => setFilter('instrumental', value)} options={['all', 'yes', 'no', 'unknown']} testId="select-instrumental" />
+            <SelectField label="Audio Type" value={filters.contentType} onChange={(value) => setFilter('contentType', value)} options={['all', 'instrumental', 'vocal', 'podcast']} testId="select-content-type" />
           </div>
           <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-2"><SlidersHorizontal size={13} className="text-muted-foreground" /><span className="font-mono-ui text-[9px] uppercase text-muted-foreground">Order by</span>{(['curated', 'title', 'date'] as const).map((sort) => <button type="button" key={sort} onClick={() => setFilter('sort', sort)} className={`border px-2.5 py-1.5 font-mono-ui text-[9px] uppercase transition-colors ${filters.sort === sort ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:border-primary/70'}`} data-testid={`button-sort-${sort}`}>{sort === 'curated' ? 'Booth order' : sort === 'title' ? <><ArrowDownAZ size={11} className="mr-1 inline" />A–Z</> : 'Newest first'}</button>)}</div>
-            <div className="flex gap-2"><button type="button" onClick={shuffleAll} disabled={!filtered.length} className="flex items-center gap-2 bg-primary px-4 py-2 font-mono-ui text-[10px] uppercase text-primary-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40" data-testid="button-shuffle-all"><Shuffle size={13} /> Shuffle filtered</button><button type="button" onClick={() => setShowQueue((value) => !value)} className="flex items-center gap-2 border border-border px-3 py-2 font-mono-ui text-[10px] uppercase text-muted-foreground hover:border-primary hover:text-primary lg:hidden" data-testid="button-toggle-queue"><ListMusic size={13} /> Queue</button></div>
+            <div className="flex flex-wrap gap-2"><button type="button" onClick={() => setFavoritesOnly((value) => !value)} className={`flex items-center gap-2 border px-3 py-2 font-mono-ui text-[10px] uppercase transition-colors ${favoritesOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:border-primary hover:text-primary'}`} aria-pressed={favoritesOnly} data-testid="button-filter-favorites"><Heart size={13} fill={favoritesOnly ? 'currentColor' : 'none'} /> Favorites <span className="text-[8px] opacity-70">{favorites.size}</span></button><button type="button" onClick={shuffleAll} disabled={!filtered.length} className="flex items-center gap-2 bg-primary px-4 py-2 font-mono-ui text-[10px] uppercase text-primary-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40" data-testid="button-shuffle-all"><Shuffle size={13} /> Shuffle filtered</button><button type="button" onClick={() => setShowQueue((value) => !value)} className="flex items-center gap-2 border border-border px-3 py-2 font-mono-ui text-[10px] uppercase text-muted-foreground hover:border-primary hover:text-primary lg:hidden" data-testid="button-toggle-queue"><ListMusic size={13} /> Queue</button></div>
           </div>
         </div>
         {syncError && <div role="status" className="mt-3 flex items-center gap-2 text-xs text-accent"><Info size={13} />{syncError}</div>}
@@ -368,7 +422,7 @@ function AppShell() {
       <section className="mx-auto mt-8 max-w-[1440px] px-5 md:px-10">
         <div className="grid gap-8 lg:grid-cols-[1fr_300px]">
           <div>
-            {isRefreshing ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[1, 2, 3, 4, 5, 6].map((item) => <div key={item} className="h-[156px] animate-pulse border border-border bg-card/70" />)}</div> : filtered.length ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{filtered.map((track) => <TrackCard key={track.id} track={track} active={track.id === currentId} playing={track.id === currentId && isPlaying} onPlay={() => playTrack(track)} />)}</div> : <div className="radio-grid flex min-h-[260px] flex-col items-center justify-center border border-dashed border-border p-8 text-center"><Disc3 size={24} className="mb-4 text-primary" /><h3 className="font-display text-3xl">No transmissions match.</h3><p className="mt-2 max-w-sm text-sm text-muted-foreground">The archive has more rooms. Try a different filter or return to the full catalog.</p><button type="button" onClick={resetFilters} className="mt-6 border border-primary px-4 py-2 font-mono-ui text-[10px] uppercase text-primary hover:bg-primary/10" data-testid="button-empty-reset">Clear the dial</button></div>}
+            {isRefreshing ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[1, 2, 3, 4, 5, 6].map((item) => <div key={item} className="h-[156px] animate-pulse border border-border bg-card/70" />)}</div> : filtered.length ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{filtered.map((track) => <TrackCard key={track.id} track={track} active={track.id === currentId} playing={track.id === currentId && isPlaying} favorite={favorites.has(track.id)} onPlay={() => playTrack(track)} onToggleFavorite={() => toggleFavorite(track.id)} />)}</div> : <div className="radio-grid flex min-h-[260px] flex-col items-center justify-center border border-dashed border-border p-8 text-center"><Disc3 size={24} className="mb-4 text-primary" /><h3 className="font-display text-3xl">{favoritesOnly ? 'No favorites saved yet.' : 'No transmissions match.'}</h3><p className="mt-2 max-w-sm text-sm text-muted-foreground">{favoritesOnly ? 'Use the heart on any transmission to keep it close.' : 'The archive has more rooms. Try a different filter or return to the full catalog.'}</p><button type="button" onClick={resetFilters} className="mt-6 border border-primary px-4 py-2 font-mono-ui text-[10px] uppercase text-primary hover:bg-primary/10" data-testid="button-empty-reset">Clear the dial</button></div>}
           </div>
           <aside className={`${showQueue ? 'block' : 'hidden'} lg:block`} aria-label="Broadcast queue">
             <div className="sticky top-20 border border-border bg-card/60 p-5">
@@ -380,7 +434,20 @@ function AppShell() {
         </div>
       </section>
 
-      <footer className="mx-auto mt-20 max-w-[1440px] px-5 md:px-10"><div className="signal-rule h-px" /><div className="flex flex-col justify-between gap-3 py-6 text-[10px] text-muted-foreground sm:flex-row"><span className="font-mono-ui uppercase">Rex Deus Radio / Immanuel Records</span><span>Public archive listener · Built for the long listen</span></div></footer>
+      <section className="mx-auto mt-20 max-w-[1440px] px-5 md:px-10" aria-labelledby="support-station-title">
+        <div className="grid border border-border bg-card/40 lg:grid-cols-[1.1fr_1.9fr]">
+          <div className="border-b border-border p-6 sm:p-8 lg:border-b-0 lg:border-r">
+            <p className="font-mono-ui text-[9px] uppercase tracking-[.16em] text-primary">Keep the signal moving</p>
+            <h2 id="support-station-title" className="mt-3 font-display text-4xl text-foreground">Support the station.</h2>
+            <p className="mt-4 max-w-md text-sm leading-6 text-muted-foreground">If the music has given you something worth carrying, you can help keep Rex Deus Radio available and growing.</p>
+          </div>
+          <div className="grid sm:grid-cols-3">
+            {SUPPORT_LINKS.map((link, index) => <a key={link.name} href={link.url} target="_blank" rel="noreferrer" className={`group flex min-h-36 flex-col justify-between p-6 transition-colors hover:bg-primary/[0.08] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${index < SUPPORT_LINKS.length - 1 ? 'border-b border-border sm:border-b-0 sm:border-r' : ''}`} aria-label={`Support Rex Deus Radio through ${link.name}`} data-testid={`link-support-${link.name.toLowerCase().replace(/\s/g, '-')}`}><span className="flex items-center justify-between"><span className="font-mono-ui text-[9px] uppercase tracking-[.14em] text-muted-foreground">Support via</span><ExternalLink size={14} className="text-muted-foreground transition-colors group-hover:text-primary" /></span><span><span className="block font-display text-3xl text-foreground transition-colors group-hover:text-primary">{link.name}</span><span className="mt-2 block break-all text-xs text-muted-foreground">{link.detail}</span></span></a>)}
+          </div>
+        </div>
+      </section>
+
+      <footer className="mx-auto mt-12 max-w-[1440px] px-5 md:px-10"><div className="signal-rule h-px" /><div className="flex flex-col justify-between gap-3 py-6 text-[10px] text-muted-foreground sm:flex-row"><span className="font-mono-ui uppercase">Rex Deus Radio / Immanuel Records</span><span>Public archive listener · Built for the long listen</span></div></footer>
 
       <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-primary/50 bg-[#17110e]/95 shadow-[0_-12px_40px_rgba(0,0,0,.35)] backdrop-blur-lg">
         <div className="mx-auto max-w-[1440px] px-5 pb-[max(14px,env(safe-area-inset-bottom))] pt-3 md:px-10">
